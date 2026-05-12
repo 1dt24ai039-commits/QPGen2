@@ -28,7 +28,7 @@ def _question_table(document: DocxDocument):
         for table in document.tables
         if table.rows
         and table.rows[0].cells
-        and table.rows[0].cells[0].text.strip() == "Q No"
+        and table.rows[0].cells[0].text.strip().replace("\n", " ") == "Q No"
     )
 
 

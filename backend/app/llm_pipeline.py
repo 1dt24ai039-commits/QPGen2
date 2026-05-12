@@ -13,11 +13,29 @@ from typing import Any
 
 import httpx
 import numpy as np
-from sentence_transformers import SentenceTransformer
 
 from .config import settings
 
 logger = logging.getLogger(__name__)
+
+
+def _extract_json_object(raw: str) -> dict[str, Any] | None:
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else None
+    except json.JSONDecodeError:
+        pass
+
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start == -1 or end == -1 or end <= start:
+        return None
+
+    try:
+        parsed = json.loads(raw[start : end + 1])
+        return parsed if isinstance(parsed, dict) else None
+    except json.JSONDecodeError:
+        return None
 
 
 class LLMCall:
@@ -26,19 +44,36 @@ class LLMCall:
     def __init__(self, base_url: str = None, model: str = None, timeout: float = 60.0):
         self.base_url = (base_url or settings.ollama_base_url).rstrip("/")
         self.model = model or settings.ollama_model
-        self.timeout = timeout
+        self.timeout = timeout or settings.ollama_request_timeout_seconds
 
-    def __call__(
-        self, prompt: str, system: str, images: list[str] | None = None
-    ) -> dict[str, Any] | None:
-        """Generic LLM call (sync). Returns parsed JSON or None."""
+    def is_available(self, timeout: float | None = None) -> bool:
+        try:
+            response = httpx.get(
+                f"{self.base_url}/api/tags",
+                timeout=timeout or settings.ollama_health_timeout_seconds,
+            )
+            return response.status_code == 200
+        except Exception:
+            return False
+
+    def _request(
+        self,
+        prompt: str,
+        system: str,
+        images: list[str] | None = None,
+        *,
+        expect_json: bool,
+        model: str | None = None,
+        timeout: float | None = None,
+    ) -> str | None:
         payload: dict[str, Any] = {
-            "model": self.model,
+            "model": model or self.model,
             "prompt": prompt,
             "system": system,
             "stream": False,
-            "format": "json",
         }
+        if expect_json:
+            payload["format"] = "json"
         if images:
             payload["images"] = images
 
@@ -46,14 +81,56 @@ class LLMCall:
             response = httpx.post(
                 f"{self.base_url}/api/generate",
                 json=payload,
-                timeout=self.timeout,
+                timeout=timeout or self.timeout,
             )
             response.raise_for_status()
-            raw = response.json().get("response", "{}")
-            return json.loads(raw)
-        except Exception as e:
-            logger.error(f"LLMCall failed: {e}")
+            return str(response.json().get("response", "")).strip()
+        except Exception as exc:
+            logger.error("LLMCall failed for model=%s: %s", model or self.model, exc)
             return None
+
+    def generate_text(
+        self,
+        prompt: str,
+        system: str,
+        images: list[str] | None = None,
+        *,
+        model: str | None = None,
+        timeout: float | None = None,
+    ) -> str | None:
+        return self._request(
+            prompt,
+            system,
+            images,
+            expect_json=False,
+            model=model,
+            timeout=timeout,
+        )
+
+    def __call__(
+        self,
+        prompt: str,
+        system: str,
+        images: list[str] | None = None,
+        *,
+        model: str | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Generic LLM call (sync). Returns parsed JSON or None."""
+        raw = self._request(
+            prompt,
+            system,
+            images,
+            expect_json=True,
+            model=model,
+            timeout=timeout,
+        )
+        if not raw:
+            return None
+        parsed = _extract_json_object(raw)
+        if parsed is None:
+            logger.warning("Could not parse JSON response from model=%s: %s", model or self.model, raw[:300])
+        return parsed
 
 
 # ============================================================================
@@ -192,7 +269,7 @@ Requirements:
 - Do NOT repeat wording from original
 - Stay within same topic
 - Follow difficulty rules strictly
-- Output ONLY the question text (no explanation)
+- Return ONLY valid JSON: {{"question":"..."}}
 
 Generate the new question:
 """
@@ -248,7 +325,7 @@ Difficulty: {difficulty or 'any'}
 Conditions:
 {chr(10).join(conditions)}
 
-Answer ONLY: YES or NO
+Return ONLY valid JSON: {{"answer":"YES"}} or {{"answer":"NO"}}
 """
         
         response = self.llm(prompt, system)
@@ -272,7 +349,9 @@ class DuplicateFilter:
 
     def __init__(self, model_name: str = "all-MiniLM-L6-v2", threshold: float = 0.85):
         try:
-            self.embedder = SentenceTransformer(model_name)
+            from sentence_transformers import SentenceTransformer
+
+            self.embedder = SentenceTransformer(model_name, device="cpu")
             self.threshold = threshold
             self.cache: dict[str, np.ndarray] = {}
             logger.info(f"DuplicateFilter initialized with {model_name}")

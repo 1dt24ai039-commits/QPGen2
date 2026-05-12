@@ -64,6 +64,8 @@ export interface PaperQuestion {
   bloom_level?: string | null;
   module_number?: number | null;
   difficulty?: string | null;
+  confidence?: number | null;
+  source_documents?: string[];
 }
 
 export interface GeneratedPaper {
@@ -106,6 +108,11 @@ export interface GeneratePaperParams {
   difficulty?: string;
   instructions?: string;
   manual_question_ids?: number[];
+  creativity?: number;
+  use_notes?: boolean;
+  use_question_bank?: boolean;
+  use_previous_papers?: boolean;
+  use_syllabus?: boolean;
 }
 
 export interface QuestionBankSummary {

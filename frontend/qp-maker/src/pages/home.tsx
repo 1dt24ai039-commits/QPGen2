@@ -1,171 +1,287 @@
+/**
+ * Dashboard — Role-aware academic command center.
+ */
 import { motion } from "framer-motion";
 import { Link } from "wouter";
-import { ArrowRight, BookOpen, Brain, CheckCircle2, FileText, ShieldCheck, Zap } from "lucide-react";
+import {
+  ArrowRight,
+  BookOpen,
+  Brain,
+  CheckCircle2,
+  FileText,
+  Layers,
+  Sparkles,
+  Upload,
+  AlertTriangle,
+  BarChart3,
+  Clock,
+  TrendingUp,
+  Target,
+  ShieldCheck,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
+import { MetricCard, CoverageBar, AIConfidenceBadge } from "@/components/academic";
+import { useSubjects, useQuestionBankSummary } from "@/lib/ai-api";
+import { useAcademicDocuments, useTopicCoverage } from "@/lib/academic-api";
 
-export default function Home() {
+const fadeUp = {
+  initial: { opacity: 0, y: 16 },
+  animate: { opacity: 1, y: 0 },
+  transition: { duration: 0.35 },
+};
+
+export default function Dashboard() {
+  const { data: subjects } = useSubjects();
+  const { data: summary } = useQuestionBankSummary();
+  const { data: docs } = useAcademicDocuments();
+
+  const totalDocs = docs?.total ?? 0;
+  const totalQuestions = summary?.total_questions ?? 0;
+  const verifiedQuestions = summary?.verified_questions ?? 0;
+  const pendingQuestions = summary?.pending_questions ?? 0;
+
   return (
-    <div className="space-y-12 pb-10">
-      {/* Hero Section */}
-      <section className="relative overflow-hidden rounded-3xl bg-primary text-primary-foreground shadow-lg">
-        <div className="absolute inset-0 bg-[url('https://images.unsplash.com/photo-1541339907198-e08756dedf3f?auto=format&fit=crop&q=80')] bg-cover bg-center opacity-10 mix-blend-overlay"></div>
-        <div className="absolute inset-0 bg-gradient-to-r from-primary to-primary/80" />
-        
-        <div className="relative z-10 p-8 md:p-16 flex flex-col md:flex-row items-center gap-10">
-          <div className="flex-1 space-y-6">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-primary-foreground/10 border border-primary-foreground/20 text-sm font-medium backdrop-blur-sm">
-              <ShieldCheck className="h-4 w-4" />
-              <span>DSATM Official Tool</span>
+    <div className="space-y-7">
+      {/* ---- Welcome Banner ---- */}
+      <motion.section {...fadeUp} className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-primary/90 via-primary to-primary/80 text-primary-foreground shadow-lg">
+        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top_right,_rgba(255,255,255,0.15)_0%,_transparent_60%)]" />
+        <div className="relative z-10 p-7 md:p-9 flex flex-col md:flex-row items-start md:items-center gap-6">
+          <div className="flex-1 space-y-3">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-xs font-medium">
+              <ShieldCheck className="h-3.5 w-3.5" />
+              DSATM Academic Portal
             </div>
-            <h1 className="text-4xl md:text-5xl lg:text-6xl font-bold tracking-tight leading-tight font-serif">
-              Institutional-Grade <br/> Question Papers in Minutes
-            </h1>
-            <p className="text-lg md:text-xl text-primary-foreground/80 max-w-2xl leading-relaxed">
-              Ensure academic rigor, perfect CO-PO mapping, and NAAC compliance with our AI-powered paper generator. Built exclusively for DSATM faculty.
+            <h1 className="text-2xl md:text-3xl font-bold tracking-tight">Welcome back, Faculty</h1>
+            <p className="text-sm text-primary-foreground/70 max-w-lg leading-relaxed">
+              Your AI-powered academic workspace is ready. Upload materials, generate VTU-compliant papers, and track syllabus coverage — all in one place.
             </p>
-            <div className="flex flex-wrap items-center gap-4 pt-4">
-              <Link href="/generate">
-                <Button size="lg" variant="secondary" className="font-semibold px-8 hover-elevate">
-                  Generate Paper <ArrowRight className="ml-2 h-4 w-4" />
-                </Button>
-              </Link>
-              <Link href="/questions">
-                <Button size="lg" variant="outline" className="bg-transparent border-primary-foreground/30 text-primary-foreground hover:bg-primary-foreground/10 hover:text-primary-foreground">
-                  View Question Bank
-                </Button>
-              </Link>
-            </div>
           </div>
-          
-          <div className="hidden lg:block w-1/3">
-            <div className="relative aspect-[3/4] w-full max-w-sm ml-auto rounded-xl border border-primary-foreground/20 bg-primary-foreground/5 shadow-2xl backdrop-blur-sm p-6 overflow-hidden">
-              <div className="absolute top-0 inset-x-0 h-1 bg-gradient-to-r from-transparent via-primary-foreground/50 to-transparent" />
-              <div className="space-y-4">
-                <div className="h-6 w-1/2 bg-primary-foreground/20 rounded animate-pulse" />
-                <div className="h-4 w-1/3 bg-primary-foreground/10 rounded animate-pulse" />
-                <div className="space-y-2 mt-8">
-                  {[1, 2, 3, 4, 5].map((i) => (
-                    <div key={i} className="flex gap-4">
-                      <div className="h-4 w-4 rounded-full bg-primary-foreground/20 shrink-0 mt-1" />
-                      <div className="space-y-2 flex-1">
-                        <div className="h-4 w-full bg-primary-foreground/10 rounded" />
-                        <div className="h-4 w-4/5 bg-primary-foreground/10 rounded" />
+          <div className="flex flex-wrap gap-3">
+            <Link href="/upload">
+              <Button size="sm" variant="secondary" className="font-semibold shadow-md">
+                <Upload className="h-4 w-4 mr-2" />
+                Upload Materials
+              </Button>
+            </Link>
+            <Link href="/generate">
+              <Button size="sm" className="bg-white/15 text-white border border-white/20 hover:bg-white/25 font-semibold">
+                <Sparkles className="h-4 w-4 mr-2" />
+                Generate Paper
+              </Button>
+            </Link>
+          </div>
+        </div>
+      </motion.section>
+
+      {/* ---- Metric Cards ---- */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <MetricCard
+          title="Documents"
+          value={totalDocs}
+          subtitle="Uploaded materials"
+          icon={FileText}
+          color="text-blue-600"
+        />
+        <MetricCard
+          title="Knowledge Chunks"
+          value={summary?.retrieval_ready_questions ?? 0}
+          subtitle="Retrieval-ready"
+          icon={Layers}
+          color="text-violet-600"
+        />
+        <MetricCard
+          title="Questions"
+          value={totalQuestions}
+          subtitle={`${verifiedQuestions} verified`}
+          icon={Brain}
+          color="text-emerald-600"
+        />
+        <MetricCard
+          title="Subjects"
+          value={subjects?.length ?? 0}
+          subtitle="Active subjects"
+          icon={BookOpen}
+          color="text-amber-600"
+        />
+      </div>
+
+      {/* ---- Two Column Layout ---- */}
+      <div className="grid md:grid-cols-5 gap-5">
+        {/* Left — Quick Actions & Coverage */}
+        <div className="md:col-span-3 space-y-5">
+          {/* Quick Actions */}
+          <motion.div {...fadeUp}>
+            <Card className="border-border/60">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base font-semibold flex items-center gap-2">
+                  <Sparkles className="h-4 w-4 text-primary" />
+                  Quick Actions
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
+                  {[
+                    { href: "/upload", icon: Upload, label: "Upload Notes", desc: "PDF, PPT, DOCX", color: "bg-blue-500/10 text-blue-600" },
+                    { href: "/generate", icon: Sparkles, label: "Generate Paper", desc: "AI-powered", color: "bg-violet-500/10 text-violet-600" },
+                    { href: "/knowledge", icon: BookOpen, label: "Knowledge Base", desc: "Browse chunks", color: "bg-emerald-500/10 text-emerald-600" },
+                    { href: "/questions", icon: FileText, label: "Question Bank", desc: "Manage questions", color: "bg-amber-500/10 text-amber-600" },
+                    { href: "/review", icon: ShieldCheck, label: "Review Center", desc: "Pending approvals", color: "bg-rose-500/10 text-rose-600" },
+                    { href: "/analytics", icon: BarChart3, label: "Analytics", desc: "Coverage stats", color: "bg-teal-500/10 text-teal-600" },
+                  ].map((action) => (
+                    <Link key={action.href} href={action.href}>
+                      <div className="group flex items-center gap-3 rounded-xl border border-border/50 p-3.5 hover:border-primary/30 hover:bg-muted/50 transition-all cursor-pointer">
+                        <div className={`rounded-lg p-2 ${action.color}`}>
+                          <action.icon className="h-4 w-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-foreground truncate">{action.label}</p>
+                          <p className="text-[11px] text-muted-foreground">{action.desc}</p>
+                        </div>
                       </div>
-                    </div>
+                    </Link>
                   ))}
                 </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Model Section */}
-      <section className="space-y-8">
-        <div className="text-center max-w-3xl mx-auto space-y-4">
-          <h2 className="text-3xl font-bold text-foreground font-serif">The 4-Step AI Implementation Model</h2>
-          <p className="text-muted-foreground text-lg">A systematic approach to standardized evaluations, reducing faculty workload while increasing quality.</p>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-          {[
-            {
-              step: "01",
-              title: "Central Repository",
-              desc: "Create a Central Question Bank Repository for the department.",
-              icon: BookOpen,
-              color: "text-blue-500",
-              bg: "bg-blue-500/10"
-            },
-            {
-              step: "02",
-              title: "Faculty Contribution",
-              desc: "Each faculty uploads ~200 questions per subject.",
-              icon: Brain,
-              color: "text-emerald-500",
-              bg: "bg-emerald-500/10"
-            },
-            {
-              step: "03",
-              title: "Smart Tagging",
-              desc: "Tag questions with CO, Bloom's Level, and Difficulty parameters.",
-              icon: Zap,
-              color: "text-amber-500",
-              bg: "bg-amber-500/10"
-            },
-            {
-              step: "04",
-              title: "AI Generation",
-              desc: "AI dynamically generates balanced question papers instantly.",
-              icon: FileText,
-              color: "text-purple-500",
-              bg: "bg-purple-500/10"
-            }
-          ].map((item, idx) => (
-            <motion.div
-              key={idx}
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: idx * 0.1 }}
-            >
-              <Card className="relative h-full border-muted/50 hover:border-primary/50 transition-colors">
-                <CardHeader>
-                  <div className={`w-12 h-12 rounded-lg ${item.bg} flex items-center justify-center mb-4`}>
-                    <item.icon className={`h-6 w-6 ${item.color}`} />
-                  </div>
-                  <CardTitle className="flex items-center gap-2">
-                    <span className="text-sm font-bold text-muted-foreground">Step {item.step}</span>
-                  </CardTitle>
-                  <CardTitle className="text-xl">{item.title}</CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <p className="text-muted-foreground leading-relaxed">{item.desc}</p>
-                </CardContent>
-              </Card>
-            </motion.div>
-          ))}
-        </div>
-      </section>
-
-      <Separator />
-
-      {/* Benefits Section */}
-      <section className="space-y-8">
-        <h2 className="text-3xl font-bold text-center text-foreground font-serif">Key Benefits</h2>
-        
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
-          {[
-            {
-              title: "Academic Quality",
-              items: ["Standardized evaluation across sections", "Balanced difficulty distribution", "Eliminates question repetition bias"]
-            },
-            {
-              title: "Accreditation Support",
-              items: ["Perfect NBA CO-PO mapping reports", "NAAC Criteria 2 compliance built-in", "Automated RBT (Bloom's) distribution tracking"]
-            },
-            {
-              title: "Administrative Efficiency",
-              items: ["Reduces paper setting time by 90%", "Streamlined approval workflow", "One-click formatting to VTU standards"]
-            }
-          ].map((benefit, idx) => (
-            <Card key={idx} className="bg-card shadow-sm border-muted">
-              <CardHeader>
-                <CardTitle className="text-lg">{benefit.title}</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                {benefit.items.map((item, i) => (
-                  <div key={i} className="flex items-start gap-2">
-                    <CheckCircle2 className="h-5 w-5 text-primary shrink-0 mt-0.5" />
-                    <span className="text-muted-foreground text-sm">{item}</span>
-                  </div>
-                ))}
               </CardContent>
             </Card>
-          ))}
+          </motion.div>
+
+          {/* Module Coverage */}
+          <motion.div {...fadeUp}>
+            <Card className="border-border/60">
+              <CardHeader className="pb-3">
+                <div className="flex items-center justify-between">
+                  <CardTitle className="text-base font-semibold flex items-center gap-2">
+                    <Target className="h-4 w-4 text-primary" />
+                    Syllabus Coverage
+                  </CardTitle>
+                  <Link href="/analytics">
+                    <span className="text-xs text-primary font-medium cursor-pointer hover:underline flex items-center gap-1">
+                      View Details <ArrowRight className="h-3 w-3" />
+                    </span>
+                  </Link>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {[1, 2, 3, 4, 5].map((m) => {
+                  const byModule = summary?.by_module ?? {};
+                  const count = byModule[`Module ${m}`] ?? byModule[String(m)] ?? 0;
+                  const maxPerModule = Math.max(1, ...Object.values(byModule).map(Number));
+                  return (
+                    <CoverageBar
+                      key={m}
+                      label={`Module ${m}`}
+                      value={count}
+                      max={maxPerModule}
+                      color={count === 0 ? "bg-red-400" : count < maxPerModule * 0.3 ? "bg-amber-500" : "bg-emerald-500"}
+                    />
+                  );
+                })}
+              </CardContent>
+            </Card>
+          </motion.div>
         </div>
-      </section>
+
+        {/* Right — Activity Feed & Gaps */}
+        <div className="md:col-span-2 space-y-5">
+          {/* Recent Uploads */}
+          <motion.div {...fadeUp}>
+            <Card className="border-border/60">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base font-semibold flex items-center gap-2">
+                  <Clock className="h-4 w-4 text-primary" />
+                  Recent Activity
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                {summary?.recent_documents?.length ? (
+                  <div className="space-y-3">
+                    {summary.recent_documents.slice(0, 5).map((doc) => (
+                      <div key={doc.id} className="flex items-start gap-3">
+                        <div className="mt-0.5 h-8 w-8 rounded-lg bg-muted flex items-center justify-center shrink-0">
+                          <FileText className="h-4 w-4 text-muted-foreground" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-medium text-foreground truncate">{doc.filename}</p>
+                          <p className="text-[11px] text-muted-foreground">
+                            {doc.question_count} questions · {doc.upload_status}
+                          </p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-sm text-muted-foreground py-4 text-center">
+                    No recent uploads. Start by uploading academic materials.
+                  </p>
+                )}
+              </CardContent>
+            </Card>
+          </motion.div>
+
+          {/* Coverage Gaps */}
+          <motion.div {...fadeUp}>
+            <Card className="border-border/60">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base font-semibold flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 text-amber-500" />
+                  Coverage Alerts
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                {summary?.gaps?.length ? (
+                  <div className="space-y-2">
+                    {summary.gaps.slice(0, 5).map((gap, i) => (
+                      <div key={i} className="flex items-start gap-2 text-sm">
+                        <AlertTriangle className="h-3.5 w-3.5 text-amber-500 shrink-0 mt-0.5" />
+                        <span className="text-muted-foreground">{gap}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="text-center py-4">
+                    <CheckCircle2 className="h-8 w-8 text-emerald-500 mx-auto mb-2" />
+                    <p className="text-sm text-muted-foreground">No gaps detected. Good coverage!</p>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </motion.div>
+
+          {/* Bloom Distribution */}
+          <motion.div {...fadeUp}>
+            <Card className="border-border/60">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base font-semibold flex items-center gap-2">
+                  <Brain className="h-4 w-4 text-primary" />
+                  Bloom Distribution
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-2">
+                {["L1", "L2", "L3", "L4", "L5", "L6"].map((level) => {
+                  const count = summary?.by_rbt?.[level] ?? 0;
+                  const total = totalQuestions || 1;
+                  const colors: Record<string, string> = {
+                    L1: "bg-sky-500", L2: "bg-blue-500", L3: "bg-violet-500",
+                    L4: "bg-amber-500", L5: "bg-orange-500", L6: "bg-rose-500",
+                  };
+                  return (
+                    <CoverageBar
+                      key={level}
+                      label={level}
+                      value={count}
+                      max={total}
+                      color={colors[level] ?? "bg-primary"}
+                    />
+                  );
+                })}
+              </CardContent>
+            </Card>
+          </motion.div>
+        </div>
+      </div>
     </div>
   );
 }

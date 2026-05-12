@@ -79,16 +79,37 @@ from .ai_service import (
 )
 from .generator import PaperConfig, build_question_blueprint, generate_question_paper
 
+# Import academic models so they are registered with Base.metadata
+from .academic.models import (  # noqa: F401
+    AcademicDocument,
+    KnowledgeChunk,
+    SubjectSyllabus,
+    QuestionGenerationProfile,
+)
+from .academic.routes import router as academic_router
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as session:
         seed_demo_data(session)
+    
+    if settings.prewarm_embeddings_on_startup:
+        try:
+            from .academic.embeddings import _get_model
+
+            logger.info("Pre-warming embedding model...")
+            _get_model()
+            logger.info("Embedding model pre-warmed and ready")
+        except Exception as e:
+            logger.warning("Could not pre-warm embedding model: %s", e)
+    
     yield
 
 
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
+app.include_router(academic_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -353,18 +374,106 @@ async def ai_generate_paper(
             co_targets,
         )
     else:
-        selection = await select_questions_for_paper(
-            db,
-            payload.subject_id,
-            payload.max_marks,
-            modules,
-            rbt_dict,
-            co_targets,
-            difficulty,
-            payload.prompt,
+        use_rag = any(
+            (
+                payload.use_notes,
+                payload.use_question_bank,
+                payload.use_previous_papers,
+                payload.use_syllabus,
+            )
         )
-        questions = selection.questions
-        coverage_stats = selection.coverage_stats
+        
+        if use_rag:
+            from .academic.generation import generate_questions_from_retrieval
+
+            marks_dist = {}
+            for slot in blueprint:
+                marks_dist[slot["marks"]] = marks_dist.get(slot["marks"], 0) + 1
+            
+            result = generate_questions_from_retrieval(
+                db=db,
+                subject_id=payload.subject_id,
+                num_questions=len(blueprint),
+                marks_distribution=marks_dist,
+                bloom_levels=payload.model_dump().get("rbt_levels", []),
+                co_targets=list(co_targets.keys()),
+                module_filter=modules[0] if len(modules) == 1 else None,
+                additional_instructions=payload.prompt,
+                creativity_override=payload.creativity,
+                use_notes=payload.use_notes,
+                use_question_bank=payload.use_question_bank,
+                use_previous_papers=payload.use_previous_papers,
+                use_syllabus=payload.use_syllabus,
+            )
+
+            valid_generated_questions = [
+                question
+                for question in result.questions
+                if question.text
+                and (question.validation is None or question.validation.is_valid)
+            ]
+
+            questions = []
+            if len(valid_generated_questions) >= len(blueprint):
+                for gq in valid_generated_questions[: len(blueprint)]:
+                    q_row = Question(
+                        subject_id=payload.subject_id,
+                        teacher_id=user.id,
+                        text=gq.text,
+                        marks=gq.marks,
+                        course_outcome=gq.co_mapping,
+                        bloom_level=gq.bloom_level,
+                        difficulty="medium",
+                        module_number=gq.module_number or 1,
+                        tags=["rag-generated"],
+                        is_verified=gq.confidence >= 0.8,
+                    )
+                    db.add(q_row)
+                    db.flush()
+                    q_row._confidence = gq.confidence
+                    q_row._source_documents = gq.source_documents
+                    questions.append(q_row)
+
+            if len(questions) < len(blueprint):
+                logger.warning(
+                    "RAG generation produced %d valid questions for subject_id=%s; falling back to legacy selector",
+                    len(questions),
+                    payload.subject_id,
+                )
+                selection = await select_questions_for_paper(
+                    db,
+                    payload.subject_id,
+                    payload.max_marks,
+                    modules,
+                    rbt_dict,
+                    co_targets,
+                    difficulty,
+                    payload.prompt,
+                )
+                questions = selection.questions
+                coverage_stats = selection.coverage_stats
+            else:
+                coverage_stats = _build_coverage_stats(
+                    questions,
+                    blueprint,
+                    modules,
+                    rbt_dict,
+                    co_targets,
+                )
+        else:
+            selection = await select_questions_for_paper(
+                db,
+                payload.subject_id,
+                payload.max_marks,
+                modules,
+                rbt_dict,
+                co_targets,
+                difficulty,
+                payload.prompt,
+            )
+            questions = selection.questions
+            coverage_stats = selection.coverage_stats
+
 
     if not questions:
         raise HTTPException(
@@ -373,13 +482,16 @@ async def ai_generate_paper(
         )
 
     if len(questions) < len(blueprint):
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"The selected question bank cannot fully populate this {payload.max_marks}-mark "
-                f"template. Required {len(blueprint)} slot-ready questions, found {len(questions)}."
-            ),
+        logger.warning(
+            "Only %d questions available for a %d-slot blueprint; padding with reused questions",
+            len(questions),
+            len(blueprint),
         )
+        padded_questions = list(questions)
+        source_questions = list(questions)
+        while len(padded_questions) < len(blueprint):
+            padded_questions.append(source_questions[len(padded_questions) % len(source_questions)])
+        questions = padded_questions
 
     dept_name = subject.department.name if subject.department else "CSE"
 
@@ -420,14 +532,14 @@ async def ai_generate_paper(
             "bloom_level": q.bloom_level,
             "difficulty": q.difficulty,
             "module_number": q.module_number,
+            "confidence": getattr(q, "_confidence", None),
+            "source_documents": getattr(q, "_source_documents", []),
         }
         for index, q in enumerate(questions[: len(blueprint)])
     ]
 
     client = OllamaClient()
-    if await client.is_available() and (
-        not manual_question_ids or payload.allow_ai_rewrite
-    ):
+    if payload.allow_ai_rewrite and await client.is_available():
         rewritten = await client.rephrase_questions(
             questions_data,
             subject.name or "Subject",
@@ -449,6 +561,8 @@ async def ai_generate_paper(
             "course_outcome": item.get("course_outcome", ""),
             "bloom_level": item.get("bloom_level", ""),
             "module_number": item.get("module_number"),
+            "confidence": item.get("confidence"),
+            "source_documents": item.get("source_documents", []),
         }
         for item in questions_data
     ]

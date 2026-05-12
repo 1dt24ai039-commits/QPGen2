@@ -7,7 +7,7 @@ FastAPI backend for the teacher, HOD, and admin workflows shown in the project f
 - JWT authentication with `teacher`, `hod`, and `admin` roles
 - Department and subject-aware RBAC
 - Question bank CRUD and document upload ingestion
-- Ollama-ready AI services targeting `llama3.2-vision`
+- Ollama-ready AI services targeting `llama3.2:3b`
 - Question paper generation, preview, submission, review, and DOCX export
 - Audit logs and admin dashboard summary
 - SQLite default for local setup, with `DATABASE_URL` override for PostgreSQL later
@@ -30,5 +30,5 @@ If `ALLOW_DEMO_SEED=true`, the app seeds demo users:
 
 ## Notes
 
-- If Ollama is reachable, the backend will try to use `llama3.2-vision`.
+- If Ollama is reachable, the backend will try to use `llama3.2:3b`.
 - If Ollama is unavailable, the system falls back to deterministic local parsing and paper selection so the flow remains testable.

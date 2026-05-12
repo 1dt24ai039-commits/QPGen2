@@ -28,7 +28,7 @@ except ImportError:  # pragma: no cover
 
 from .config import settings
 from .generator import build_question_blueprint
-from .llm_pipeline import LLMCall, QuestionGenerator, QuestionValidator, get_pipeline
+from .llm_pipeline import QuestionGenerator, QuestionValidator
 from .models import Document, Question
 
 logger = logging.getLogger("app.ai_service")
@@ -65,36 +65,29 @@ STOPWORDS = {
     "with",
 }
 
-EXTRACTION_SYSTEM_PROMPT = """You are an expert academic parser for VTU engineering question banks.
+EXTRACTION_SYSTEM_PROMPT = """Extract exam questions from the input. Return ONLY valid JSON:
+{"questions":[{"text":"...","marks":5,"bloom_level":"L3","difficulty":"medium","module_number":1,"course_outcome":"CO1","confidence":0.9}]}
+Rules: bloom_level in L1-L6, difficulty in easy/medium/hard, module_number in 1-5, course_outcome in CO1-CO6."""
 
-TASK:
-- Read the uploaded material carefully.
-- Extract every complete question.
-- Infer metadata even when it is not explicitly written.
-- Return ONLY valid JSON matching the required schema.
 
-OUTPUT:
-{
-  "questions": [
-    {
-      "text": "Complete question text",
-      "marks": 5,
-      "bloom_level": "L1",
-      "difficulty": "easy",
-      "module_number": 1,
-      "course_outcome": "CO1",
-      "confidence": 0.0
-    }
-  ]
-}
+def _parse_json_response(raw: str) -> dict[str, Any] | None:
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else None
+    except json.JSONDecodeError:
+        pass
 
-RULES:
-- Bloom levels must be one of L1, L2, L3, L4, L5, L6.
-- Course outcomes must be one of CO1, CO2, CO3, CO4, CO5, CO6.
-- Difficulty must be easy, medium, or hard.
-- Module number must be between 1 and 5 where possible.
-- Preserve the original question wording as closely as possible.
-"""
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start == -1 or end == -1 or end <= start:
+        return None
+
+    try:
+        parsed = json.loads(raw[start : end + 1])
+        return parsed if isinstance(parsed, dict) else None
+    except json.JSONDecodeError:
+        return None
+
 
 
 @dataclass
@@ -149,13 +142,21 @@ class OllamaClient:
     def __init__(self) -> None:
         self.base_url = settings.ollama_base_url.rstrip("/")
         self.model = settings.ollama_model
-        self.timeout = 60.0
+        self.vision_model = settings.ollama_vision_model
+        self.timeout = settings.ollama_request_timeout_seconds
 
     async def generate(
-        self, prompt: str, system: str, images: list[str] | None = None
+        self,
+        prompt: str,
+        system: str,
+        images: list[str] | None = None,
+        *,
+        model: str | None = None,
+        timeout: float | None = None,
     ) -> dict[str, Any] | None:
+        selected_model = model or (self.vision_model if images else self.model)
         payload: dict[str, Any] = {
-            "model": self.model,
+            "model": selected_model,
             "prompt": prompt,
             "system": system,
             "stream": False,
@@ -165,20 +166,20 @@ class OllamaClient:
             payload["images"] = images
 
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with httpx.AsyncClient(timeout=timeout or self.timeout) as client:
                 response = await client.post(
                     f"{self.base_url}/api/generate", json=payload
                 )
                 response.raise_for_status()
-                raw = response.json().get("response", "{}")
-                return json.loads(raw)
+                raw = str(response.json().get("response", "{}"))
+                return _parse_json_response(raw)
         except Exception as exc:
             logger.warning("Ollama request failed: %s", exc)
             return None
 
     async def is_available(self) -> bool:
         try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
+            async with httpx.AsyncClient(timeout=settings.ollama_health_timeout_seconds) as client:
                 response = await client.get(f"{self.base_url}/api/tags")
                 return response.status_code == 200
         except Exception:
@@ -619,13 +620,25 @@ async def process_question_bank(
         )
         ai_mode = "vision" if extracted else "heuristic"
     elif parsed_text.strip():
-        prompt = (
-            "Extract academic questions from the following uploaded source material.\n\n"
-            f"{parsed_text[:16000]}"
-        )
-        extracted = _parse_llm_questions(
-            await client.generate(prompt, EXTRACTION_SYSTEM_PROMPT)
-        )
+        # Cap each extraction call to 4000 chars so the LLM finishes quickly.
+        # If the text is larger, batch it and merge all extracted questions.
+        MAX_CHUNK = 4000
+        text_to_process = parsed_text.strip()
+        segments = [
+            text_to_process[i : i + MAX_CHUNK]
+            for i in range(0, min(len(text_to_process), MAX_CHUNK * 5), MAX_CHUNK)
+        ]
+        for seg in segments:
+            prompt = (
+                "Extract academic questions from the following text:\n\n"
+                f"{seg}"
+            )
+            seg_result = _parse_llm_questions(
+                await client.generate(prompt, EXTRACTION_SYSTEM_PROMPT)
+            )
+            extracted.extend(seg_result)
+            if len(extracted) >= 60:  # stop early if we already have enough
+                break
         ai_mode = "llm-text" if extracted else "heuristic"
 
     if not extracted:
@@ -930,6 +943,10 @@ async def select_questions_for_paper(
     if modules:
         stmt = stmt.where(Question.module_number.in_(modules))
     candidates = list(db.scalars(stmt))
+    if not candidates and modules:
+        # If the requested modules are empty or not indexed yet, fall back to the
+        # full subject pool instead of failing the generation outright.
+        candidates = list(db.scalars(select(Question).where(Question.subject_id == subject_id)))
     if not candidates:
         return SelectionResult(
             questions=[],
@@ -1012,6 +1029,7 @@ async def select_questions_for_paper(
         ai_result = await client.generate(
             ai_prompt,
             "You are the central academic planning brain for DSATM. Return only valid JSON.",
+            timeout=min(settings.ollama_request_timeout_seconds, 8.0),
         )
         ai_question_ids = _parse_ai_assignments(
             ai_result,

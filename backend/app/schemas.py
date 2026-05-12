@@ -90,6 +90,11 @@ class GeneratePaperRequest(BaseModel):
     instructions: str = "Instruction: Answer the following questions"
     manual_question_ids: list[int] = Field(default_factory=list)
     allow_ai_rewrite: bool = False
+    creativity: float = Field(default=0.7, ge=0.0, le=1.0)
+    use_notes: bool = True
+    use_question_bank: bool = True
+    use_previous_papers: bool = False
+    use_syllabus: bool = True
 
 
 class PaperQuestionItem(BaseModel):
@@ -103,6 +108,8 @@ class PaperQuestionItem(BaseModel):
     bloom_level: str | None = None
     module_number: int | None = None
     difficulty: str | None = None
+    confidence: float | None = None
+    source_documents: list[str] = Field(default_factory=list)
 
 
 class PaperResponse(BaseModel):

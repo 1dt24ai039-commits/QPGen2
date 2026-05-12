@@ -123,6 +123,12 @@ export default function GeneratePaper() {
     CO5: "",
   });
   const [instructions, setInstructions] = useState("Instruction: Answer the following questions");
+  const [useRag, setUseRag] = useState(true);
+  const [ragCreativity, setRagCreativity] = useState([70]);
+  const [useNotes, setUseNotes] = useState(true);
+  const [useQuestionBank, setUseQuestionBank] = useState(true);
+  const [usePreviousPapers, setUsePreviousPapers] = useState(false);
+  const [useSyllabus, setUseSyllabus] = useState(true);
 
   const { data: subjectsData = [] } = useSubjectsApiV1SubjectsGet();
   const generatePaperMutation = useAIGeneratePaper();
@@ -294,8 +300,13 @@ export default function GeneratePaper() {
       co_descriptions: coDescriptions,
       difficulty_distribution: difficultyDist,
       difficulty,
-      instructions,
-      manual_question_ids: isAutoGenerate ? [] : manualSelectedIds,
+      instructions: instructions,
+      manual_question_ids: isAutoGenerate ? undefined : manualSelectedIds,
+      creativity: useRag ? ragCreativity[0] / 100 : 0.7,
+      use_notes: useRag ? useNotes : false,
+      use_question_bank: useRag ? useQuestionBank : true,
+      use_previous_papers: useRag ? usePreviousPapers : false,
+      use_syllabus: useRag ? useSyllabus : true,
     });
   };
 
@@ -780,6 +791,57 @@ export default function GeneratePaper() {
                         placeholder="Instruction: Answer the following questions"
                       />
                     </div>
+
+                    <Separator />
+
+                    <div className="space-y-4">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <h3 className="text-sm font-semibold uppercase tracking-wider text-primary">Knowledge Retrieval (RAG)</h3>
+                          <p className="text-sm text-muted-foreground">Use AI to generate questions from uploaded academic documents</p>
+                        </div>
+                        <Switch checked={useRag} onCheckedChange={setUseRag} />
+                      </div>
+
+                      {useRag && (
+                        <div className="rounded-lg border bg-muted/20 p-4 space-y-6">
+                          <div className="space-y-3">
+                            <div className="flex justify-between items-center">
+                              <Label>AI Creativity / Variance</Label>
+                              <span className="text-sm font-medium">{ragCreativity[0]}%</span>
+                            </div>
+                            <Slider 
+                              value={ragCreativity} 
+                              max={100} 
+                              step={5} 
+                              onValueChange={setRagCreativity}
+                            />
+                            <p className="text-xs text-muted-foreground">
+                              Higher creativity allows the AI to rephrase and combine concepts more freely. Lower values stick strictly to document wording.
+                            </p>
+                          </div>
+
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div className="flex items-center space-x-2">
+                              <Checkbox id="src-notes" checked={useNotes} onCheckedChange={(v) => setUseNotes(!!v)} />
+                              <label htmlFor="src-notes" className="text-sm font-medium leading-none">Use Class Notes / Handouts</label>
+                            </div>
+                            <div className="flex items-center space-x-2">
+                              <Checkbox id="src-qb" checked={useQuestionBank} onCheckedChange={(v) => setUseQuestionBank(!!v)} />
+                              <label htmlFor="src-qb" className="text-sm font-medium leading-none">Use Verified Question Bank</label>
+                            </div>
+                            <div className="flex items-center space-x-2">
+                              <Checkbox id="src-prev" checked={usePreviousPapers} onCheckedChange={(v) => setUsePreviousPapers(!!v)} />
+                              <label htmlFor="src-prev" className="text-sm font-medium leading-none">Use Previous Papers</label>
+                            </div>
+                            <div className="flex items-center space-x-2">
+                              <Checkbox id="src-syl" checked={useSyllabus} onCheckedChange={(v) => setUseSyllabus(!!v)} />
+                              <label htmlFor="src-syl" className="text-sm font-medium leading-none">Enforce Syllabus Bounds</label>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 ) : (
                   <div className="grid gap-6 lg:grid-cols-[1.2fr_0.8fr]">
@@ -968,6 +1030,90 @@ export default function GeneratePaper() {
                     />
                   </div>
                 </div>
+
+                {/* RAG Traceability Panel */}
+                {useRag && generatedQuestions.length > 0 && generatedQuestions.some((q: any) => q.confidence != null || (q.source_documents && q.source_documents.length > 0)) && (
+                  <div className="border-t p-6 space-y-4">
+                    <h3 className="text-sm font-semibold uppercase tracking-wider text-primary flex items-center gap-2">
+                      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>
+                      RAG Traceability Report
+                    </h3>
+                    <p className="text-xs text-muted-foreground">
+                      Every question below was generated from retrieved academic content. Confidence scores indicate how closely the output matches source material.
+                    </p>
+
+                    <div className="grid gap-3">
+                      {generatedQuestions.map((q: any, idx: number) => {
+                        const conf = q.confidence;
+                        const confPct = conf != null ? Math.round(conf * 100) : null;
+                        const confColor = confPct == null ? "bg-muted text-muted-foreground"
+                          : confPct >= 80 ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-400"
+                          : confPct >= 50 ? "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400"
+                          : "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400";
+                        const docs: string[] = q.source_documents || [];
+
+                        return (
+                          <div key={idx} className="rounded-lg border bg-card p-3 space-y-2">
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="flex-1 min-w-0">
+                                <p className="text-xs font-medium text-muted-foreground">
+                                  Q{q.order_index || idx + 1} • {q.section_label || `Slot ${idx + 1}`}
+                                </p>
+                                <p className="text-sm mt-1 line-clamp-2">{q.text}</p>
+                              </div>
+                              <div className="shrink-0 flex flex-col items-end gap-1">
+                                {confPct != null && (
+                                  <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${confColor}`}>
+                                    {confPct}% confidence
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            {docs.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5">
+                                <span className="text-[10px] text-muted-foreground mr-1 self-center">Sources:</span>
+                                {docs.map((doc, di) => (
+                                  <span key={di} className="inline-flex items-center rounded-md bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="mr-1"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg>
+                                    {doc.length > 40 ? doc.slice(0, 37) + "…" : doc}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Overall summary */}
+                    <div className="rounded-lg border bg-muted/40 p-4 grid grid-cols-2 md:grid-cols-4 gap-4 text-center">
+                      <div>
+                        <p className="text-lg font-bold">{generatedQuestions.length}</p>
+                        <p className="text-[10px] text-muted-foreground uppercase tracking-wider">Questions Generated</p>
+                      </div>
+                      <div>
+                        <p className="text-lg font-bold">
+                          {generatedQuestions.filter((q: any) => q.confidence != null && q.confidence >= 0.8).length}
+                        </p>
+                        <p className="text-[10px] text-muted-foreground uppercase tracking-wider">High Confidence</p>
+                      </div>
+                      <div>
+                        <p className="text-lg font-bold">
+                          {new Set(generatedQuestions.flatMap((q: any) => q.source_documents || [])).size}
+                        </p>
+                        <p className="text-[10px] text-muted-foreground uppercase tracking-wider">Source Documents</p>
+                      </div>
+                      <div>
+                        <p className="text-lg font-bold">
+                          {generatedQuestions.filter((q: any) => q.confidence != null && q.confidence < 0.5).length === 0 ? "✓" : generatedQuestions.filter((q: any) => q.confidence != null && q.confidence < 0.5).length}
+                        </p>
+                        <p className="text-[10px] text-muted-foreground uppercase tracking-wider">
+                          {generatedQuestions.filter((q: any) => q.confidence != null && q.confidence < 0.5).length === 0 ? "All Validated" : "Low Confidence"}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </CardContent>
             </motion.div>
           )}

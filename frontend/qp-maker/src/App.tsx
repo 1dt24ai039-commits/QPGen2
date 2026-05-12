@@ -16,6 +16,9 @@ const History = lazy(() => import("@/pages/history"));
 const Settings = lazy(() => import("@/pages/settings"));
 const Login = lazy(() => import("@/pages/login"));
 const Review = lazy(() => import("@/pages/review"));
+const UploadCenter = lazy(() => import("@/pages/upload"));
+const KnowledgeBase = lazy(() => import("@/pages/knowledge"));
+const Analytics = lazy(() => import("@/pages/analytics"));
 
 import { setAuthTokenGetter } from "@workspace/api-client-react";
 
@@ -53,10 +56,13 @@ function Router() {
       <Switch>
         <Route path="/login" component={Login} />
         <Route path="/" component={Home} />
+        <Route path="/upload" component={UploadCenter} />
+        <Route path="/knowledge" component={KnowledgeBase} />
         <Route path="/generate" component={GeneratePaper} />
         <Route path="/questions" component={QuestionBank} />
         <Route path="/history" component={History} />
         <Route path="/review" component={Review} />
+        <Route path="/analytics" component={Analytics} />
         <Route path="/settings" component={Settings} />
         <Route component={NotFound} />
       </Switch>

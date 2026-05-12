@@ -13,7 +13,13 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 60
     refresh_token_expire_minutes: int = 60 * 24 * 3
     ollama_base_url: str = "http://localhost:11434"
-    ollama_model: str = "llama3.2-vision"
+    ollama_model: str = "llama3.2:3b"
+    ollama_vision_model: str = "llama3.2-vision"
+    ollama_request_timeout_seconds: float = 45.0
+    ollama_generation_timeout_seconds: float = 15.0
+    ollama_health_timeout_seconds: float = 2.5
+    prewarm_embeddings_on_startup: bool = False
+    academic_sync_processing_limit_bytes: int = 2 * 1024 * 1024
     storage_root: str = "./storage"
     allow_demo_seed: bool = True
 

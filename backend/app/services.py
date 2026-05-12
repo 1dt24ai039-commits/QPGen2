@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session, selectinload
 from .auth import create_auth_tokens, hash_password, verify_password
 from .config import settings
 from .generator import PaperConfig, build_question_blueprint, generate_question_paper
-from .llm_pipeline import VisionExtractor, DuplicateFilter, LLMCall, get_pipeline
+from .llm_pipeline import VisionExtractor, LLMCall
 from .models import (
     AuditLog,
     Department,
@@ -116,17 +116,36 @@ class OllamaService:
     def __init__(self) -> None:
         self.base_url = settings.ollama_base_url.rstrip("/")
         self.model = settings.ollama_model
-        self.llm = LLMCall(self.base_url, self.model)
-        self.extractor = VisionExtractor(self.llm)
-        self.deduplicator = DuplicateFilter()
+        self.text_extractor = VisionExtractor(
+            LLMCall(
+                self.base_url,
+                settings.ollama_model,
+                timeout=settings.ollama_request_timeout_seconds,
+            )
+        )
+        self.vision_extractor = VisionExtractor(
+            LLMCall(
+                self.base_url,
+                settings.ollama_vision_model,
+                timeout=settings.ollama_request_timeout_seconds,
+            )
+        )
+        self.summary_llm = LLMCall(
+            self.base_url,
+            settings.ollama_model,
+            timeout=settings.ollama_request_timeout_seconds,
+        )
         logger.info(
             f"OllamaService initialized with base_url={self.base_url}, model={self.model}"
         )
 
     def extract_questions_from_text(self, text: str) -> list[dict[str, Any]] | None:
         """Extract questions from raw text using optimized text extractor."""
+        if not self.text_extractor.llm.is_available():
+            logger.info("Skipping text extraction because Ollama is unavailable")
+            return None
         logger.info("Extracting questions from text using AI")
-        questions = self.extractor.from_text(text)
+        questions = self.text_extractor.from_text(text)
         if questions:
             logger.info(f"Successfully extracted {len(questions)} questions from text")
             return questions
@@ -136,11 +155,14 @@ class OllamaService:
         self, content: bytes
     ) -> list[dict[str, Any]] | None:
         """Extract questions from image using Vision extractor."""
+        if not self.vision_extractor.llm.is_available():
+            logger.info("Skipping image extraction because vision model is unavailable")
+            return None
         logger.info("Extracting questions from image using AI Vision")
         import base64
         
         encoded = base64.b64encode(content).decode("utf-8")
-        questions = self.extractor.from_image(encoded)
+        questions = self.vision_extractor.from_image(encoded)
         if questions:
             logger.info(f"Successfully extracted {len(questions)} questions from image")
             return questions
@@ -150,6 +172,9 @@ class OllamaService:
         self, prompt: str, questions: list[Question], max_marks: int
     ) -> str | None:
         """Generate paper summary using text mode."""
+        if not self.summary_llm.is_available():
+            logger.info("Skipping AI summary because Ollama is unavailable")
+            return None
         logger.info("Generating paper summary using AI")
         system = "You are an assistant explaining how a question paper matches academic constraints."
         
@@ -163,7 +188,11 @@ class OllamaService:
             f"Prompt: {prompt}\nTarget marks: {max_marks}\nSelected questions:\n{question_lines}"
         )
         
-        data = self.llm(user_prompt, system)
+        data = self.summary_llm(
+            user_prompt,
+            system,
+            timeout=min(settings.ollama_request_timeout_seconds, 6.0),
+        )
         if isinstance(data, dict) and isinstance(data.get("summary"), str):
             return data["summary"]
         logger.warning("AI summary generation failed")
@@ -1521,6 +1550,58 @@ def seed_demo_data(db: Session) -> None:
                         "latency optimization",
                         "guardrails",
                         "monitoring and observability",
+                    ],
+                ),
+            ],
+        },
+        {
+            "name": "Introduction to Artificial Intelligence",
+            "code": "21AI11",
+            "semester": 1,
+            "modules": [
+                (
+                    "Foundations of AI",
+                    [
+                        "intelligent agents",
+                        "problem solving",
+                        "search algorithms",
+                        "AI applications",
+                    ],
+                ),
+                (
+                    "Reasoning and Knowledge Representation",
+                    [
+                        "logical reasoning",
+                        "knowledge graphs",
+                        "inference engines",
+                        "expert systems",
+                    ],
+                ),
+                (
+                    "Machine Learning Basics",
+                    [
+                        "learning paradigms",
+                        "supervised learning",
+                        "unsupervised learning",
+                        "model evaluation",
+                    ],
+                ),
+                (
+                    "Natural Language Processing",
+                    [
+                        "text processing",
+                        "tokenization",
+                        "sentiment analysis",
+                        "language models",
+                    ],
+                ),
+                (
+                    "Computer Vision Fundamentals",
+                    [
+                        "image processing",
+                        "feature detection",
+                        "object recognition",
+                        "image classification",
                     ],
                 ),
             ],
