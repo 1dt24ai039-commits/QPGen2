@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
@@ -15,11 +15,18 @@ import { Textarea } from "@/components/ui/textarea";
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Progress } from "@/components/ui/progress";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { PaperPreview } from "@/components/paper-preview";
 import { useSubjectsApiV1SubjectsGet } from "@workspace/api-client-react";
-import { useAIGeneratePaper, useQuestionBankSummary, useQuestions } from "@/lib/ai-api";
+import {
+  type GeneratedPaper,
+  useCreatePaperGenerationJob,
+  usePaperGenerationJob,
+  useQuestionBankSummary,
+  useQuestions,
+} from "@/lib/ai-api";
 import { exportToDocx } from "@/utils/docxExport";
 
 const step1Schema = z.object({
@@ -103,11 +110,30 @@ function buildQuestionBlueprint(maxMarks: number) {
   }));
 }
 
+function normalizeQuestionForSimilarity(text: string) {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function questionOverlapScore(left: string, right: string) {
+  const leftTokens = new Set(normalizeQuestionForSimilarity(left).split(" ").filter((token) => token.length > 2));
+  const rightTokens = new Set(normalizeQuestionForSimilarity(right).split(" ").filter((token) => token.length > 2));
+  if (leftTokens.size === 0 || rightTokens.size === 0) {
+    return 0;
+  }
+
+  const shared = [...leftTokens].filter((token) => rightTokens.has(token)).length;
+  return shared / Math.max(Math.min(leftTokens.size, rightTokens.size), 1);
+}
+
 export default function GeneratePaper() {
   const [currentStep, setCurrentStep] = useState(1);
   const [isAutoGenerate, setIsAutoGenerate] = useState(true);
-  const [generatedQuestions, setGeneratedQuestions] = useState<any[]>([]);
-  const [generatedPaper, setGeneratedPaper] = useState<any>(null);
+  const [generatedQuestions, setGeneratedQuestions] = useState<GeneratedPaper["questions"]>([]);
+  const [generatedPaper, setGeneratedPaper] = useState<GeneratedPaper | null>(null);
   const [manualSearch, setManualSearch] = useState("");
   const [manualSelectedIds, setManualSelectedIds] = useState<number[]>([]);
   const [difficultyDist, setDifficultyDist] = useState({ easy: 30, medium: 50, hard: 20 });
@@ -129,9 +155,40 @@ export default function GeneratePaper() {
   const [useQuestionBank, setUseQuestionBank] = useState(true);
   const [usePreviousPapers, setUsePreviousPapers] = useState(false);
   const [useSyllabus, setUseSyllabus] = useState(true);
+  const [activeJobId, setActiveJobId] = useState<number | undefined>();
+  const [lastHandledJobState, setLastHandledJobState] = useState<string | null>(null);
 
   const { data: subjectsData = [] } = useSubjectsApiV1SubjectsGet();
-  const generatePaperMutation = useAIGeneratePaper();
+  const createGenerationJobMutation = useCreatePaperGenerationJob();
+  const { data: generationJob } = usePaperGenerationJob(activeJobId);
+  const traceabilityInsights = useMemo(() => {
+    const highConfidence = generatedQuestions.filter((question) => (question.confidence ?? 0) >= 0.8).length;
+    const lowConfidence = generatedQuestions.filter((question) => question.confidence != null && question.confidence < 0.5).length;
+    const overlapWarnings = generatedQuestions.reduce((count, question, index) => {
+      const hasOverlap = generatedQuestions.some((otherQuestion, otherIndex) => {
+        if (index === otherIndex) {
+          return false;
+        }
+        return questionOverlapScore(question.text || "", otherQuestion.text || "") >= 0.72;
+      });
+      return count + (hasOverlap ? 1 : 0);
+    }, 0);
+    const avgConfidence = generatedQuestions.length > 0
+      ? generatedQuestions.reduce((sum, question) => sum + (question.confidence ?? 0.55), 0) / generatedQuestions.length
+      : 0;
+    const qualityScore = Math.max(
+      0,
+      Math.min(100, Math.round((avgConfidence * 72) + ((generatedQuestions.length - overlapWarnings) / Math.max(generatedQuestions.length, 1)) * 28)),
+    );
+
+    return {
+      highConfidence,
+      lowConfidence,
+      overlapWarnings,
+      qualityScore,
+      sourceDocuments: new Set(generatedQuestions.flatMap((question) => question.source_documents || [])).size,
+    };
+  }, [generatedQuestions]);
 
   const handleDownload = async () => {
     if (!generatedPaper) {
@@ -148,16 +205,56 @@ export default function GeneratePaper() {
   };
 
   useEffect(() => {
-    if (generatePaperMutation.isSuccess && generatePaperMutation.data) {
-      setGeneratedQuestions(generatePaperMutation.data.questions || []);
-      setGeneratedPaper(generatePaperMutation.data);
+    if (!createGenerationJobMutation.data?.id) {
+      return;
+    }
+
+    if (activeJobId === createGenerationJobMutation.data.id) {
+      return;
+    }
+
+    setActiveJobId(createGenerationJobMutation.data.id);
+    setLastHandledJobState(null);
+    setCurrentStep(3);
+    toast.success("Generation queued. Preview will update automatically.");
+  }, [activeJobId, createGenerationJobMutation.data]);
+
+  useEffect(() => {
+    if (!createGenerationJobMutation.isError) {
+      return;
+    }
+
+    toast.error(
+      `Generation failed to start: ${
+        (createGenerationJobMutation.error as Error).message || "Unknown error"
+      }`,
+    );
+  }, [createGenerationJobMutation.error, createGenerationJobMutation.isError]);
+
+  useEffect(() => {
+    if (!generationJob) {
+      return;
+    }
+
+    const statusKey = `${generationJob.id}:${generationJob.status}`;
+    if (statusKey === lastHandledJobState) {
+      return;
+    }
+
+    if (generationJob.status === "completed" && generationJob.paper) {
+      setGeneratedPaper(generationJob.paper);
+      setGeneratedQuestions(generationJob.paper.questions || []);
       setCurrentStep(3);
+      setLastHandledJobState(statusKey);
       toast.success("Question paper generated successfully!");
+      return;
     }
-    if (generatePaperMutation.isError) {
-      toast.error(`Generation failed: ${(generatePaperMutation.error as Error).message || 'Unknown error'}`);
+
+    if (generationJob.status === "failed") {
+      setLastHandledJobState(statusKey);
+      toast.error(generationJob.error_message || "Question paper generation failed");
     }
-  }, [generatePaperMutation.isSuccess, generatePaperMutation.isError, generatePaperMutation.data, generatePaperMutation.error]);
+  }, [generationJob, lastHandledJobState]);
 
   const form = useForm<z.infer<typeof step1Schema>>({
     resolver: zodResolver(step1Schema),
@@ -170,6 +267,7 @@ export default function GeneratePaper() {
   const selectedSubjectId = form.watch("subjectId");
   const selectedMaxMarks = form.watch("maxMarks") || 50;
   const selectedRbtLevels = form.watch("rbtLevels");
+  const deferredManualSearch = useDeferredValue(manualSearch);
   const selectedSubject = subjectsData.find(
     (subject) => subject.id.toString() === selectedSubjectId,
   );
@@ -214,7 +312,7 @@ export default function GeneratePaper() {
   }, [selectedSubjectId, selectedMaxMarks]);
 
   const manualQuestionResults = useMemo(() => {
-    const searchTerm = manualSearch.trim().toLowerCase();
+    const searchTerm = deferredManualSearch.trim().toLowerCase();
     return subjectQuestions.filter((question) => {
       if (selectedModules.length > 0 && !selectedModules.includes(question.module_number)) {
         return false;
@@ -228,7 +326,21 @@ export default function GeneratePaper() {
       const haystack = `${question.text} ${question.course_outcome} ${question.bloom_level} ${question.difficulty}`.toLowerCase();
       return haystack.includes(searchTerm);
     });
-  }, [manualSearch, selectedModules, selectedRbtLevels, subjectQuestions]);
+  }, [deferredManualSearch, selectedModules, selectedRbtLevels, subjectQuestions]);
+  const visibleManualQuestionResults = useMemo(
+    () => manualQuestionResults.slice(0, 200),
+    [manualQuestionResults],
+  );
+  const isGenerating =
+    createGenerationJobMutation.isPending ||
+    generationJob?.status === "pending" ||
+    generationJob?.status === "processing";
+  const generationProgress = generationJob?.progress ?? (createGenerationJobMutation.isPending ? 5 : 0);
+  const generationStageMessage =
+    generationJob?.message ||
+    (createGenerationJobMutation.isPending
+      ? "Submitting the generation request"
+      : "Preparing the next paper preview");
 
   const manualSelectedQuestions = useMemo(
     () =>
@@ -283,7 +395,7 @@ export default function GeneratePaper() {
       return;
     }
     
-    generatePaperMutation.mutate({
+    createGenerationJobMutation.mutate({
       subject_id: parseInt(values.subjectId),
       title: `${values.examType} - ${subject?.name || 'Paper'}`,
       exam_type: values.examType,
@@ -861,6 +973,11 @@ export default function GeneratePaper() {
                           className="pl-9"
                         />
                       </div>
+                      {manualQuestionResults.length > visibleManualQuestionResults.length && (
+                        <p className="text-xs text-muted-foreground">
+                          Showing the first {visibleManualQuestionResults.length} matches to keep search responsive.
+                        </p>
+                      )}
                       <div className="max-h-[460px] overflow-y-auto rounded-lg border">
                         {isLoadingManualQuestions ? (
                           <div className="p-6 text-sm text-muted-foreground">
@@ -872,7 +989,7 @@ export default function GeneratePaper() {
                           </div>
                         ) : (
                           <div className="divide-y">
-                            {manualQuestionResults.map((question) => {
+                            {visibleManualQuestionResults.map((question) => {
                               const selectedIndex = manualSelectedIds.indexOf(question.id);
                               const isSelected = selectedIndex >= 0;
                               return (
@@ -974,8 +1091,8 @@ export default function GeneratePaper() {
               </CardContent>
               <CardFooter className="bg-muted/30 flex justify-between p-4 border-t">
                 <Button variant="outline" onClick={() => setCurrentStep(1)}>Back</Button>
-                <Button onClick={generateQuestions} disabled={generatePaperMutation.isPending} className="px-8">
-                  {generatePaperMutation.isPending ? (
+                <Button onClick={generateQuestions} disabled={isGenerating} className="px-8">
+                  {isGenerating ? (
                     <>
                       <RotateCw className="mr-2 h-4 w-4 animate-spin" /> Generating...
                     </>
@@ -1002,34 +1119,86 @@ export default function GeneratePaper() {
                   <CardDescription>Review the generated paper before downloading.</CardDescription>
                 </div>
                 <div className="flex gap-2">
-                  <Button variant="outline" size="sm" onClick={() => setCurrentStep(2)}>
+                  <Button variant="outline" size="sm" onClick={() => setCurrentStep(2)} disabled={isGenerating}>
                     <Edit className="mr-2 h-4 w-4" /> Edit
                   </Button>
-                  <Button variant="outline" size="sm" onClick={generateQuestions}>
-                    <RotateCw className="mr-2 h-4 w-4" /> Regenerate
+                  <Button variant="outline" size="sm" onClick={generateQuestions} disabled={isGenerating}>
+                    <RotateCw className={`mr-2 h-4 w-4 ${isGenerating ? "animate-spin" : ""}`} /> Regenerate
                   </Button>
-                  <Button size="sm" onClick={handleDownload}>
+                  <Button size="sm" onClick={handleDownload} disabled={!generatedPaper || isGenerating}>
                     <Download className="mr-2 h-4 w-4" /> Download .docx
                   </Button>
                 </div>
               </CardHeader>
               <CardContent className="p-0 bg-muted/30">
-                <div className="p-6 overflow-x-auto">
-                  <div className="min-w-[800px] bg-white p-8 shadow-sm border mx-auto text-black">
-                    <PaperPreview 
-                      formData={{
-                        ...form.getValues(),
-                        subjectName: selectedSubject?.name || 'Subject',
-                        subjectCode: selectedSubject?.code || generatedPaper?.subject_code || "N/A",
-                        department: form.getValues().department || generatedPaper?.department_name || "Department",
-                        instructions,
-                        coDescriptions,
-                      }} 
-                      questions={generatedQuestions || []}
-                      generatedPaper={generatedPaper}
-                    />
+                {isGenerating && (
+                  <div className="border-b bg-background px-6 py-5">
+                    <div className="flex items-start justify-between gap-4">
+                      <div>
+                        <p className="text-sm font-semibold">Generation in progress</p>
+                        <p className="text-sm text-muted-foreground">{generationStageMessage}</p>
+                      </div>
+                      <span className="text-sm font-semibold tabular-nums">{generationProgress}%</span>
+                    </div>
+                    <Progress value={generationProgress} className="mt-3 h-2" />
+                    <p className="mt-3 text-xs text-muted-foreground">
+                      {generatedPaper
+                        ? "The last completed preview stays visible while the next version is assembled."
+                        : "The preview will appear automatically as soon as the background job completes."}
+                    </p>
                   </div>
-                </div>
+                )}
+
+                {generatedPaper ? (
+                  <div className="p-6 overflow-x-auto">
+                    <div className="min-w-[800px] bg-white p-8 shadow-sm border mx-auto text-black">
+                      <PaperPreview 
+                        formData={{
+                          ...form.getValues(),
+                          subjectName: selectedSubject?.name || 'Subject',
+                          subjectCode: selectedSubject?.code || generatedPaper?.subject_code || "N/A",
+                          department: form.getValues().department || generatedPaper?.department_name || "Department",
+                          instructions,
+                          coDescriptions,
+                        }} 
+                        questions={generatedQuestions || []}
+                        generatedPaper={generatedPaper}
+                      />
+                    </div>
+                  </div>
+                ) : isGenerating ? (
+                  <div className="p-6">
+                    <div className="mx-auto max-w-3xl rounded-xl border bg-background p-6 shadow-sm">
+                      <div className="space-y-4 animate-pulse">
+                        <div className="h-6 w-48 rounded bg-muted" />
+                        <div className="h-20 rounded bg-muted" />
+                        <div className="h-10 rounded bg-muted" />
+                        <div className="h-64 rounded bg-muted" />
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-6">
+                    <div className="rounded-xl border border-dashed bg-background px-6 py-12 text-center text-sm text-muted-foreground">
+                      Generate a paper from Step 2 to see the preview here.
+                    </div>
+                    <div className="rounded-lg border border-dashed bg-background/70 px-4 py-3 text-xs text-muted-foreground">
+                      <div className="flex flex-wrap items-center gap-4">
+                        <span>Paper Quality Score: <span className="font-semibold text-foreground">{traceabilityInsights.qualityScore}</span></span>
+                        <span>
+                          {traceabilityInsights.lowConfidence === 0
+                            ? "No low-confidence questions detected."
+                            : `${traceabilityInsights.lowConfidence} low-confidence question(s) need review.`}
+                        </span>
+                        <span>
+                          {traceabilityInsights.overlapWarnings === 0
+                            ? "No major phrasing overlap detected."
+                            : `${traceabilityInsights.overlapWarnings} overlap warning(s) detected.`}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {/* RAG Traceability Panel */}
                 {useRag && generatedQuestions.length > 0 && generatedQuestions.some((q: any) => q.confidence != null || (q.source_documents && q.source_documents.length > 0)) && (
@@ -1046,11 +1215,19 @@ export default function GeneratePaper() {
                       {generatedQuestions.map((q: any, idx: number) => {
                         const conf = q.confidence;
                         const confPct = conf != null ? Math.round(conf * 100) : null;
+                        const overlapWarning = generatedQuestions.some((otherQuestion: any, otherIdx: number) => {
+                          if (idx === otherIdx) {
+                            return false;
+                          }
+                          return questionOverlapScore(q.text || "", otherQuestion.text || "") >= 0.72;
+                        });
                         const confColor = confPct == null ? "bg-muted text-muted-foreground"
                           : confPct >= 80 ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-400"
                           : confPct >= 50 ? "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400"
                           : "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400";
                         const docs: string[] = q.source_documents || [];
+                        const validationWarnings: string[] = q.validation_warnings || [];
+                        const validationErrors: string[] = q.validation_errors || [];
 
                         return (
                           <div key={idx} className="rounded-lg border bg-card p-3 space-y-2">
@@ -1060,6 +1237,26 @@ export default function GeneratePaper() {
                                   Q{q.order_index || idx + 1} • {q.section_label || `Slot ${idx + 1}`}
                                 </p>
                                 <p className="text-sm mt-1 line-clamp-2">{q.text}</p>
+                                <div className="mt-2 flex flex-wrap gap-1.5 text-[10px] text-muted-foreground">
+                                  {q.module_number != null && <span>Module {q.module_number}</span>}
+                                  {q.course_outcome && <span>{q.course_outcome}</span>}
+                                  {q.bloom_level && <span>{q.bloom_level}</span>}
+                                  {validationWarnings.length > 0 && (
+                                    <span className="rounded-full bg-sky-100 px-2 py-0.5 font-medium text-sky-800 dark:bg-sky-900/30 dark:text-sky-300">
+                                      {validationWarnings.length} validation warning{validationWarnings.length > 1 ? "s" : ""}
+                                    </span>
+                                  )}
+                                  {validationErrors.length > 0 && (
+                                    <span className="rounded-full bg-red-100 px-2 py-0.5 font-medium text-red-800 dark:bg-red-900/30 dark:text-red-300">
+                                      {validationErrors.length} validation error{validationErrors.length > 1 ? "s" : ""}
+                                    </span>
+                                  )}
+                                  {overlapWarning && (
+                                    <span className="rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
+                                      Overlap warning
+                                    </span>
+                                  )}
+                                </div>
                               </div>
                               <div className="shrink-0 flex flex-col items-end gap-1">
                                 {confPct != null && (
@@ -1080,6 +1277,16 @@ export default function GeneratePaper() {
                                 ))}
                               </div>
                             )}
+                            {(validationWarnings.length > 0 || validationErrors.length > 0) && (
+                              <div className="rounded-md border border-dashed bg-muted/30 px-3 py-2 text-[11px] text-muted-foreground">
+                                {validationWarnings.length > 0 && (
+                                  <p>Warnings: {validationWarnings.join(" | ")}</p>
+                                )}
+                                {validationErrors.length > 0 && (
+                                  <p>Errors: {validationErrors.join(" | ")}</p>
+                                )}
+                              </div>
+                            )}
                           </div>
                         );
                       })}
@@ -1092,15 +1299,11 @@ export default function GeneratePaper() {
                         <p className="text-[10px] text-muted-foreground uppercase tracking-wider">Questions Generated</p>
                       </div>
                       <div>
-                        <p className="text-lg font-bold">
-                          {generatedQuestions.filter((q: any) => q.confidence != null && q.confidence >= 0.8).length}
-                        </p>
+                        <p className="text-lg font-bold">{traceabilityInsights.highConfidence}</p>
                         <p className="text-[10px] text-muted-foreground uppercase tracking-wider">High Confidence</p>
                       </div>
                       <div>
-                        <p className="text-lg font-bold">
-                          {new Set(generatedQuestions.flatMap((q: any) => q.source_documents || [])).size}
-                        </p>
+                        <p className="text-lg font-bold">{traceabilityInsights.sourceDocuments}</p>
                         <p className="text-[10px] text-muted-foreground uppercase tracking-wider">Source Documents</p>
                       </div>
                       <div>
@@ -1110,6 +1313,21 @@ export default function GeneratePaper() {
                         <p className="text-[10px] text-muted-foreground uppercase tracking-wider">
                           {generatedQuestions.filter((q: any) => q.confidence != null && q.confidence < 0.5).length === 0 ? "All Validated" : "Low Confidence"}
                         </p>
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-dashed bg-background/70 px-4 py-3 text-xs text-muted-foreground">
+                      <div className="flex flex-wrap items-center gap-4">
+                        <span>Paper Quality Score: <span className="font-semibold text-foreground">{traceabilityInsights.qualityScore}</span></span>
+                        <span>
+                          {traceabilityInsights.lowConfidence === 0
+                            ? "No low-confidence questions detected."
+                            : `${traceabilityInsights.lowConfidence} low-confidence question(s) need review.`}
+                        </span>
+                        <span>
+                          {traceabilityInsights.overlapWarnings === 0
+                            ? "No major phrasing overlap detected."
+                            : `${traceabilityInsights.overlapWarnings} overlap warning(s) detected.`}
+                        </span>
                       </div>
                     </div>
                   </div>

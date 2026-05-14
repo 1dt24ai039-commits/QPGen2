@@ -66,6 +66,8 @@ export interface PaperQuestion {
   difficulty?: string | null;
   confidence?: number | null;
   source_documents?: string[];
+  validation_errors?: string[];
+  validation_warnings?: string[];
 }
 
 export interface GeneratedPaper {
@@ -83,10 +85,28 @@ export interface GeneratedPaper {
   exam_date?: string;
   teaching_department: string;
   status: string;
+  prompt_used?: string;
+  generated_summary?: string;
   ai_config: Record<string, any>;
   coverage_stats: Record<string, any>;
   questions: PaperQuestion[];
   download_path?: string;
+}
+
+export type PaperGenerationJobStatus = "pending" | "processing" | "completed" | "failed";
+
+export interface PaperGenerationJob {
+  id: number;
+  subject_id: number;
+  status: PaperGenerationJobStatus;
+  progress: number;
+  error_message?: string | null;
+  stage?: string | null;
+  message?: string | null;
+  paper_id?: number | null;
+  paper?: GeneratedPaper | null;
+  created_at: string;
+  completed_at?: string | null;
 }
 
 export interface GeneratePaperParams {
@@ -175,6 +195,33 @@ export function useAIGeneratePaper() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["papers"] });
+    },
+  });
+}
+
+export function useCreatePaperGenerationJob() {
+  return useMutation<PaperGenerationJob, Error, GeneratePaperParams>({
+    mutationFn: async (params) => {
+      return fetchWithAuth<PaperGenerationJob>("/ai/generate-paper/jobs", {
+        method: "POST",
+        body: JSON.stringify(params),
+      });
+    },
+  });
+}
+
+export function usePaperGenerationJob(jobId?: number) {
+  return useQuery<PaperGenerationJob>({
+    queryKey: ["paper-generation-job", jobId],
+    queryFn: async () => {
+      return fetchWithAuth<PaperGenerationJob>(`/ai/generate-paper/jobs/${jobId}`);
+    },
+    enabled: Boolean(jobId),
+    staleTime: 0,
+    gcTime: 10 * 60 * 1000,
+    refetchInterval: (query) => {
+      const status = query.state.data?.status;
+      return status === "pending" || status === "processing" ? 1200 : false;
     },
   });
 }
